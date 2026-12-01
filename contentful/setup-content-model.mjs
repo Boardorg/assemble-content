@@ -8,11 +8,15 @@
  * - Creates the target environment (from master) if it doesn't exist. Never runs against master.
  * - Idempotent: safe to re-run; existing content types are updated in place.
  * - Creates the content types below: person, community, topicCategory, topic, mdTake,
- *   fieldReport, playbookCallout, playbook, siteFeature, summitLibrary, summitTalk.
+ *   fieldReport, playbookCallout, playbook, siteFeature, summitLibrary, summitTalk,
+ *   dispatchIssue.
  * - Configures the Field Report editor with 5 tabs: Basics, Standard Report,
  *   Newsletter Version, Variations, SEO.
  *
  * SEO (2.2.0): optional seoTitle, metaDescription and focusKeyword on fieldReport.
+ *
+ * Dispatch: personalReports on fieldReport, and the dispatchIssue type (one per Network
+ * and cycle). Apply just these with --only fieldReport,dispatchIssue.
  *
  * Usage: node --env-file=../../.env.contentful setup-content-model.mjs [--only fieldReport]
  *   --only applies just the named content types (comma-separated) and leaves the rest alone.
@@ -20,7 +24,7 @@
  */
 import 'dotenv/config'
 import { createClient } from 'contentful-management'
-import { AUDIENCES, BOARDS, PLACES } from './places.mjs'
+import { AUDIENCES, BOARDS, NETWORKS, PLACES } from './places.mjs'
 
 const spaceId = process.env.CONTENTFUL_SPACE_ID
 const accessToken = process.env.CONTENTFUL_MANAGEMENT_TOKEN
@@ -231,6 +235,8 @@ const contentTypes = [
         // carousel on the website; nothing else reads these.
         boolean('featured', 'Featured'),
         integer('featuredRank', 'Featured rank', { validations: [{ range: { min: 1, max: 99 } }] }),
+        // Read only by the Member Center's Dispatch builder.
+        symbol('personalReports', 'In personal reports', { validations: [{ in: ['Include', 'Exclude'] }], defaultValue: { 'en-US': 'Include' } }),
         // Standard report
         // Optional since 2026-11-16 (Cale): benchmark Field Reports have no Story in Brief. An empty list renders nothing.
         entryLinks('mdTakes', 'MD Takes', ['mdTake']),
@@ -274,6 +280,7 @@ const contentTypes = [
       { fieldId: 'topics', widgetId: 'entryLinksEditor', settings: { helpText: 'One to four topics, chosen from the topics offered in this report’s functional areas.' } },
       { fieldId: 'featured', widgetId: 'boolean', settings: { helpText: 'Promote this report to the front of the homepage stream and the Peer Intelligence carousel. Gating is unaffected — a featured report that a visitor cannot open still shows only its card.' } },
       { fieldId: 'featuredRank', widgetId: 'numberEditor', settings: { helpText: 'Order among featured reports, 1 first. Leave blank and it falls in by date behind the ranked ones.' } },
+      { fieldId: 'personalReports', widgetId: 'dropdown', settings: { helpText: 'Whether this report can be picked for members’ personal Dispatch in the Networks it is published to. Exclude keeps it out; it still shows everywhere else.' } },
       { fieldId: 'mdTakes', widgetId: 'entryLinksEditor', settings: { helpText: 'Story in Brief blocks, in display order. Optional: leave empty for a report with no Story in Brief, such as a benchmark report.' } },
       { fieldId: 'charts', widgetId: 'assetLinksEditor', settings: { helpText: 'Static chart images in narrative order. Use the asset title for the chart name and the asset description for alt text or a source note.' } },
       { fieldId: 'pullquote', widgetId: 'multipleLine', settings: { helpText: 'Anonymous peer quote. Pullquotes from confidential member discussions must be anonymized — no attribution field.' } },
@@ -290,7 +297,7 @@ const contentTypes = [
       { fieldId: 'focusKeyword', widgetId: 'singleLine', settings: { helpText: 'The one search phrase this report should rank for, lowercase, e.g. “employee experience strategy”. Pick from the Keyword Constitution where one fits. Not shown on the page.' } },
     ],
     tabs: [
-      { groupId: 'basics', name: 'Basics', fields: ['internalTitle', 'headline', 'slug', 'sourceLine', 'functionalAreas', 'topics', 'author', 'featuredImage', 'featuredImageCaption', 'featuredImageCredit', 'publishTo', 'availableTo', 'publishDate', 'featured', 'featuredRank', 'primaryCommunity', 'additionalCommunities', 'showOn'] },
+      { groupId: 'basics', name: 'Basics', fields: ['internalTitle', 'headline', 'slug', 'sourceLine', 'functionalAreas', 'topics', 'author', 'featuredImage', 'featuredImageCaption', 'featuredImageCredit', 'publishTo', 'availableTo', 'publishDate', 'featured', 'featuredRank', 'personalReports', 'primaryCommunity', 'additionalCommunities', 'showOn'] },
       { groupId: 'standardReport', name: 'Standard Report', fields: ['mdTakes', 'pickingUpSubhead', 'pickingUpBody', 'charts', 'pullquote', 'focusSubhead', 'focusBody', 'takeawaysStandard', 'memberResources'] },
       { groupId: 'newsletterVersion', name: 'Newsletter Version', fields: ['newsletterSetup', 'newsletterFocus', 'newsletterImage', 'takeawaysNewsletter', 'recordingUrl'] },
       { groupId: 'variations', name: 'Variations', fields: ['takeawaysShort', 'socialCopyOverride'] },
@@ -498,6 +505,36 @@ const contentTypes = [
       { groupId: 'basics', name: 'Basics', fields: ['title', 'originalTitle', 'slug', 'summit', 'organization', 'dek', 'sessionStart', 'topics', 'speakers', 'speakerNote', 'author', 'publishTo', 'availableTo'] },
       { groupId: 'writeup', name: 'Write-up', fields: ['brief', 'videoUrl', 'keyTakeaways', 'fullStory'] },
       { groupId: 'transcriptTab', name: 'Transcript', fields: ['transcript', 'transcriptPdf'] },
+    ],
+  },
+  {
+    id: 'dispatchIssue',
+    data: {
+      name: 'Dispatch Issue',
+      description: 'One issue of a Network’s Dispatch: the note from Assemble, its author, the feature story every member gets and an optional promo. One per Network per send date; members’ own picks are added by the Member Center.',
+      displayField: 'title',
+      fields: [
+        symbol('title', 'Title', { required: true }),
+        symbol('network', 'Network', { required: true, validations: [{ in: NETWORKS }] }),
+        date('cycle', 'Send date', { required: true }),
+        entryLink('author', 'From', ['person'], { required: true }),
+        longText('note', 'Note from Assemble', { required: true }),
+        entryLink('feature', 'Feature story', ['fieldReport'], { required: true }),
+        symbol('promoHeadline', 'Promo headline'),
+        longText('promoText', 'Promo text'),
+        url('promoLink', 'Promo link'),
+      ],
+    },
+    controls: [
+      { fieldId: 'title', widgetId: 'singleLine', settings: { helpText: 'For finding the issue in Contentful, e.g. “HR Network, December 15”. Members don’t see it.' } },
+      { fieldId: 'network', widgetId: 'dropdown', settings: { helpText: 'The Network this issue goes to. Make one issue per Network per send date.' } },
+      { fieldId: 'cycle', widgetId: 'datePicker', settings: { format: 'dateonly', helpText: 'The Tuesday it sends. Members’ editions are built the day before, so publish by then.' } },
+      { fieldId: 'author', widgetId: 'entryLinkEditor', settings: { helpText: 'The person the note is from. Their name, role and headshot are shown with it, and the email is sent in their name.' } },
+      { fieldId: 'note', widgetId: 'multipleLine', settings: { helpText: 'Two or three short paragraphs, blank line between. The first sentence also opens the email.' } },
+      { fieldId: 'feature', widgetId: 'entryLinkEditor', settings: { helpText: 'The Field Report every member gets this issue. It must be published to this Network and readable by Network Members.' } },
+      { fieldId: 'promoHeadline', widgetId: 'singleLine', settings: { helpText: 'Optional “From Assemble” slot, e.g. a benchmark or a virtual meeting. Leave the link blank for no promo.' } },
+      { fieldId: 'promoText', widgetId: 'multipleLine', settings: { helpText: 'One or two sentences.' } },
+      { fieldId: 'promoLink', widgetId: 'singleLine', settings: { helpText: 'Where the promo button goes.' } },
     ],
   },
 ]
